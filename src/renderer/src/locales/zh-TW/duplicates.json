@@ -49,5 +49,10 @@
   "emptyDescription": "目前設定下未找到重複檔案。",
   "idleTitle": "尋找重複檔案",
   "idleDescription": "選取要掃描的目錄以尋找重複檔案，並釋放浪費的磁碟空間。",
-  "scanCancelled": "掃描已取消 — 顯示部分結果。"
+  "scanCancelled": "掃描已取消 — 顯示部分結果。",
+  "previewImage": "預覽圖片",
+  "closePreview": "關閉預覽",
+  "previewLoading": "正在產生縮圖…",
+  "previewUnavailable": "無法預覽：請重新掃描，或檢查圖片格式及大小。",
+  "previewPrivacy": "僅在本機讀取，不上傳；只支援 12 MB、1600 萬像素以內的 JPG / PNG。"
 }

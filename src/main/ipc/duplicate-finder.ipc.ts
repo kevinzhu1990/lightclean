@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { BrowserWindow, dialog, ipcMain, nativeImage, shell } from 'electron'
 import { chmod, readdir, stat, lstat, realpath, rm } from 'fs/promises'
 import { createReadStream } from 'fs'
 import { createHash } from 'crypto'
@@ -15,10 +15,14 @@ import type {
 } from '../../shared/types'
 import type { WindowGetter } from './index'
 import { canScanDuplicateDirectory, isProtectedDuplicatePath } from '../services/duplicate-safety'
+import { previewDuplicateImage } from '../services/duplicate-image-preview'
 
 let cancelled = false
 let lastScanRoot = ''
 let lastReferenceDirectories: string[] = []
+// A directory boundary is not enough authorization to delete a file. Retain
+// the actual duplicate groups from the latest completed scan in the main process.
+let lastDuplicateGroups: DuplicateGroup[] = []
 
 function normalizePath(filePath: string): string {
   const value = resolve(filePath)
@@ -142,14 +146,18 @@ function groupBySize(files: DuplicateFile[]): Map<number, DuplicateFile[]> {
 
 // ── Phase 3: Hashing ──
 
-function hashFilePartial(filePath: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const hash = createHash('sha256')
-    const stream = createReadStream(filePath, { start: 0, end: 4095 })
+export async function hashFilePartial(filePath: string, fileSize: number): Promise<string> {
+  const hash = createHash('sha256')
+  if (fileSize === 0) return hash.digest('hex')
+  const readRange = (start: number, end: number) => new Promise<void>((resolve, reject) => {
+    const stream = createReadStream(filePath, { start, end })
     stream.on('data', (chunk) => hash.update(chunk))
-    stream.on('end', () => resolve(hash.digest('hex')))
+    stream.on('end', () => resolve())
     stream.on('error', reject)
   })
+  await readRange(0, Math.min(4095, fileSize - 1))
+  if (fileSize > 4096) await readRange(Math.max(4096, fileSize - 4096), fileSize - 1)
+  return hash.digest('hex')
 }
 
 function hashFileFull(filePath: string): Promise<string> {
@@ -195,7 +203,7 @@ async function findDuplicates(
   const partialHashMap = new Map<string, DuplicateFile[]>()
 
   const partialHashes = await processBatch(filesToHash, 8, async (file) => {
-    const hash = await hashFilePartial(file.path)
+      const hash = await hashFilePartial(file.path, file.size)
     hashed++
     if (hashed % 50 === 0 || hashed === totalToHash) {
       sendProgress(win, {
@@ -314,6 +322,9 @@ export function registerDuplicateFinderIpc(getWindow: WindowGetter): void {
   // Scan
   ipcMain.handle(IPC.DUPLICATES_SCAN, async (_event, options: unknown): Promise<DuplicateScanResult> => {
     cancelled = false
+    lastDuplicateGroups = []
+    lastScanRoot = ''
+    lastReferenceDirectories = []
     const startTime = Date.now()
     const win = getWindow()
     const emptyResult: DuplicateScanResult = { groups: [], totalDuplicates: 0, totalReclaimable: 0, totalFilesScanned: 0, duration: 0, cancelled: false }
@@ -372,6 +383,7 @@ export function registerDuplicateFinderIpc(getWindow: WindowGetter): void {
 
     // Phase 3: Hash
     const groups = await findDuplicates(sizeGroups, win)
+    if (!cancelled) lastDuplicateGroups = groups
 
     const totalDuplicates = groups.reduce((sum, g) => {
       const references = g.files.filter((file) => file.isReference).length
@@ -401,7 +413,8 @@ export function registerDuplicateFinderIpc(getWindow: WindowGetter): void {
   // Delete
   ipcMain.handle(IPC.DUPLICATES_DELETE, async (_event, paths: unknown, mode: unknown): Promise<DuplicateDeleteResult> => {
     if (!Array.isArray(paths)) return { deleted: 0, failed: 0, spaceRecovered: 0, errors: [] }
-    const safePaths = paths.filter((p): p is string => typeof p === 'string' && isAbsolute(p))
+    const safePaths = [...new Set(paths.filter((p): p is string => typeof p === 'string' && isAbsolute(p)))]
+    const requestedPaths = new Set(safePaths.map(normalizePath))
     const deleteMode: DuplicateDeleteMode = mode === 'permanent' ? 'permanent' : 'recycle'
 
     let deleted = 0
@@ -447,6 +460,42 @@ export function registerDuplicateFinderIpc(getWindow: WindowGetter): void {
         const s = await stat(filePath)
         const fileSize = s.size
 
+        const group = lastDuplicateGroups.find((candidate) =>
+          candidate.files.some((file) => normalizePath(file.path) === normalizePath(filePath)))
+        const scannedFile = group?.files.find((file) => normalizePath(file.path) === normalizePath(filePath))
+        if (!group || !scannedFile || scannedFile.isReference) {
+          failed++
+          errors.push({ path: filePath, code: 'protected', reason: '安全保护：文件不属于本次完成扫描的可清理重复项，请重新扫描。' })
+          continue
+        }
+        if (s.size !== scannedFile.size || s.mtimeMs !== scannedFile.lastModified || await hashFileFull(filePath) !== group.fullHash) {
+          failed++
+          errors.push({ path: filePath, code: 'protected', reason: '安全保护：文件在扫描后发生变化，请重新扫描。' })
+          continue
+        }
+        // Do not remove the last known copy; a reference file must also still
+        // exist and match, rather than merely being listed in a stale scan.
+        let verifiedCopyExists = false
+        for (const other of group.files) {
+          if (normalizePath(other.path) === normalizePath(filePath)) continue
+          if (!other.isReference && requestedPaths.has(normalizePath(other.path))) continue
+          try {
+            const otherLink = await lstat(other.path)
+            if (otherLink.isSymbolicLink()) continue
+            const otherStats = await stat(other.path)
+            if (otherStats.size !== other.size || otherStats.mtimeMs !== other.lastModified) continue
+            if (await hashFileFull(other.path) === group.fullHash) {
+              verifiedCopyExists = true
+              break
+            }
+          } catch { /* Missing or inaccessible files cannot be relied upon. */ }
+        }
+        if (!verifiedCopyExists) {
+          failed++
+          errors.push({ path: filePath, code: 'protected', reason: '安全保护：没有可核实保留的相同文件，请保留至少一份并重新扫描。' })
+          continue
+        }
+
         if (deleteMode === 'recycle') {
           await shell.trashItem(filePath)
         } else {
@@ -465,6 +514,7 @@ export function registerDuplicateFinderIpc(getWindow: WindowGetter): void {
         }
         deleted++
         spaceRecovered += fileSize
+        group.files = group.files.filter((file) => normalizePath(file.path) !== normalizePath(filePath))
       } catch (err: any) {
         failed++
         const reason = err?.code === 'EACCES' || err?.code === 'EPERM'
@@ -481,6 +531,21 @@ export function registerDuplicateFinderIpc(getWindow: WindowGetter): void {
     }
 
     return { deleted, failed, protectedSkipped: errors.filter((error) => error.code === 'protected').length, spaceRecovered, errors }
+  })
+
+  // Preview is local and opt-in. It cannot read arbitrary renderer paths.
+  ipcMain.handle(IPC.DUPLICATES_IMAGE_PREVIEW, async (_event, filePath: unknown) => {
+    const groups = lastDuplicateGroups
+    const result = await previewDuplicateImage(filePath, groups, (bytes) => {
+      const image = nativeImage.createFromBuffer(bytes)
+      if (image.isEmpty()) return null
+      const { width, height } = image.getSize()
+      if (!width || !height || width * height > 16_000_000) return null
+      const scale = Math.min(1, 240 / width, 240 / height)
+      const png = image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }).toPNG()
+      return png.length <= 1024 * 1024 ? `data:image/png;base64,${png.toString('base64')}` : null
+    })
+    return groups === lastDuplicateGroups && groups.some((group) => group.files.some((file) => typeof filePath === 'string' && normalizePath(file.path) === normalizePath(filePath))) ? result : null
   })
 
   // Open file location in system file manager

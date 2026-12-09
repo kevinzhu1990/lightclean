@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'path'
 import { shell } from 'electron'
 import { IPC } from '../../shared/channels'
 import type { DuplicateDeleteResult, DuplicateScanResult } from '../../shared/types'
-import { registerDuplicateFinderIpc } from './duplicate-finder.ipc'
+import { hashFilePartial, registerDuplicateFinderIpc } from './duplicate-finder.ipc'
 
 // Keep the real filesystem, streams, hashes and safety policy. Only Electron's
 // process boundary is mocked; real Recycle Bin checks live in the opt-in script.
@@ -67,6 +67,57 @@ it('permanently removes a real scanned duplicate and preserves the original byte
   await expect(lstat(duplicate)).rejects.toMatchObject({ code: 'ENOENT' })
   expect(await readFile(original, 'utf8')).toBe(content)
   expect(shell.trashItem).not.toHaveBeenCalled()
+})
+
+it('rejects a file that was never in a duplicate group in the latest scan', async () => {
+  const original = join(scanRoot, 'original.txt')
+  const copy = join(scanRoot, 'copy.txt')
+  const unique = join(scanRoot, 'important.txt')
+  await Promise.all([writeFile(original, content), writeFile(copy, content), writeFile(unique, 'unique important data')])
+  await scan()
+  expect(await remove([unique])).toMatchObject({ deleted: 0, failed: 1, protectedSkipped: 1 })
+  expect(await readFile(unique, 'utf8')).toBe('unique important data')
+})
+
+it('refuses to delete all copies in a duplicate group', async () => {
+  const original = join(scanRoot, 'original.txt')
+  const copy = join(scanRoot, 'copy.txt')
+  await Promise.all([writeFile(original, content), writeFile(copy, content)])
+  await scan()
+  expect(await remove([original, copy])).toMatchObject({ deleted: 0, failed: 2, protectedSkipped: 2 })
+  expect(await readFile(original, 'utf8')).toBe(content)
+  expect(await readFile(copy, 'utf8')).toBe(content)
+})
+
+it('refuses to delete a duplicate changed since the scan', async () => {
+  const original = join(scanRoot, 'original.txt')
+  const copy = join(scanRoot, 'copy.txt')
+  await Promise.all([writeFile(original, content), writeFile(copy, content)])
+  await scan()
+  await writeFile(copy, 'replacement content that must not be deleted')
+  expect(await remove([copy])).toMatchObject({ deleted: 0, failed: 1, protectedSkipped: 1 })
+  expect(await readFile(copy, 'utf8')).toBe('replacement content that must not be deleted')
+})
+
+it('refuses deletion when the retained copy no longer matches the scanned bytes', async () => {
+  const original = join(scanRoot, 'original.txt')
+  const copy = join(scanRoot, 'copy.txt')
+  await Promise.all([writeFile(original, content), writeFile(copy, content)])
+  await scan()
+  await writeFile(original, 'this file is no longer the matching original')
+  expect(await remove([copy])).toMatchObject({ deleted: 0, failed: 1, protectedSkipped: 1 })
+  expect(await readFile(copy, 'utf8')).toBe(content)
+})
+
+it('pre-hash distinguishes files with identical headers but different tails', async () => {
+  const first = join(scanRoot, 'first.bin')
+  const second = join(scanRoot, 'second.bin')
+  const header = Buffer.alloc(4096, 7)
+  await Promise.all([
+    writeFile(first, Buffer.concat([header, Buffer.alloc(4096, 1)])),
+    writeFile(second, Buffer.concat([header, Buffer.alloc(4096, 2)])),
+  ])
+  expect(await hashFilePartial(first, 8192)).not.toBe(await hashFilePartial(second, 8192))
 })
 
 it('keeps a real reference directory read-only while deleting a duplicate copy', async () => {

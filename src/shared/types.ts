@@ -183,7 +183,12 @@ export interface ScanResult {
 }
 
 export interface CleanResult {
+  /** Logical size of processed items, not a measurement of disk space freed. */
   totalCleaned: number
+  /** Logical size moved to the recycle bin; still occupies disk space. */
+  bytesMovedToRecycleBin?: number
+  /** Logical size deleted permanently; not necessarily the change in free disk space. */
+  bytesPermanentlyDeleted?: number
   filesDeleted: number
   filesSkipped: number
   errors: CleanError[]

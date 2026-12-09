@@ -39,7 +39,7 @@
   "confirmPermanentDesc": "{{count}} files ({{size}}) will be permanently deleted. This cannot be undone.",
   "deleting": "Deleting files…",
   "deleteComplete": "Deletion complete",
-  "deleteSuccess": "Deleted {{count}} files, recovered {{size}}",
+  "deleteSuccess": "Deleted {{count}} files (file size {{size}}); actual free space depends on the disk.",
   "recycleSuccess": "Moved {{count}} files ({{size}}) to the recycle bin. Review and empty it to free disk space.",
   "requestFailed": "Operation failed. Please retry; if it persists, retain the error details and contact support.",
   "requestFailedTitle": "Operation not completed",
@@ -62,5 +62,16 @@
   "addReferenceDirectory": "Add reference",
   "referenceDirectoryHint": "Use photo libraries, backup drives, or work folders for comparison. LightClean never selects or deletes files inside them.",
   "readOnlyReference": "Read-only reference",
-  "selectedCount": "{{count}} selected"
+  "selectedCount": "{{count}} selected",
+  "searchResults": "Search duplicate groups by name or path",
+  "sortResults": "Sort results",
+  "sortLargest": "Largest potential first",
+  "sortScan": "Scan order",
+  "visibleGroupCount": "Showing {{count}} groups",
+  "hiddenSelected": "{{count}} selected files are outside this filter and will also be processed; review or clear the selection first.",
+  "previewImage": "Preview image",
+  "closePreview": "Close preview",
+  "previewLoading": "Generating thumbnail…",
+  "previewUnavailable": "Preview unavailable. Rescan or check the image format and size.",
+  "previewPrivacy": "Read locally only; never uploaded. JPG / PNG up to 12 MB and 16 megapixels."
 }

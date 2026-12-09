@@ -46,7 +46,7 @@
   "protectRecycleBinLabel": "保护回收站",
   "protectRecycleBinDesc": "清理时跳过回收站，以便仍可恢复误删的文件",
   "secureDeleteLabel": "安全删除（较慢）",
-  "secureDeleteDesc": "删除前覆盖文件以保护敏感数据（较慢）",
+  "secureDeleteDesc": "仅对永久删除的文件尝试覆盖；移入回收站不会覆盖。固态硬盘、备份和快照可能保留数据，不能保证无法恢复。",
   "closeBrowsersLabel": "清理前关闭浏览器",
   "closeBrowsersDesc": "自动关闭浏览器以解锁缓存文件",
   "createRestorePointLabel": "创建还原点",

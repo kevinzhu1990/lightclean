@@ -46,7 +46,7 @@
   "protectRecycleBinLabel": "Protect Recycle Bin",
   "protectRecycleBinDesc": "Skip the Recycle Bin during cleaning so accidentally deleted files can still be recovered",
   "secureDeleteLabel": "Secure delete (slower)",
-  "secureDeleteDesc": "Overwrite files before deletion for sensitive data (slower)",
+  "secureDeleteDesc": "Attempt to overwrite only permanently deleted files; files moved to the recycle bin are not overwritten. SSDs, backups and snapshots may retain data, so recovery cannot be ruled out.",
   "closeBrowsersLabel": "Close browsers before clean",
   "closeBrowsersDesc": "Automatically close browsers to unlock cache files",
   "createRestorePointLabel": "Create restore point",

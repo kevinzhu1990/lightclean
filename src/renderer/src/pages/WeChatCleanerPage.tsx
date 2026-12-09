@@ -161,7 +161,7 @@ export function WeChatCleanerPage() {
         </div>
         <div className="flex gap-2">
           <button onClick={() => navigate('/recycle-bin')} disabled={scanning || deleting} className="rounded-xl px-4 py-2.5 text-[12px] font-medium disabled:opacity-50" style={{ background: 'var(--bg-hover)', border: '1px solid var(--border-medium)', color: 'var(--text-primary)' }}>
-            <Trash2 className="mr-2 inline h-4 w-4" />{isZh ? '清空回收站' : 'Empty Trash'}
+            <Trash2 className="mr-2 inline h-4 w-4" />{isZh ? '回收站管理' : 'Manage Trash'}
           </button>
           <button onClick={chooseRoot} disabled={scanning || deleting} className="rounded-xl px-4 py-2.5 text-[12px] font-medium disabled:opacity-50" style={{ background: 'var(--bg-hover)', border: '1px solid var(--border-medium)', color: 'var(--text-primary)' }}>
             <FolderSearch className="mr-2 inline h-4 w-4" />{c.choose}
@@ -180,7 +180,12 @@ export function WeChatCleanerPage() {
 
       <div className="mb-5 flex gap-3 rounded-2xl p-4" style={{ background: 'var(--card-bg)', border: '1px solid var(--border-medium)' }}>
         <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-sky-500" />
-        <p className="text-[12.5px] leading-5" style={{ color: 'var(--text-secondary)' }}>{c.warning}</p>
+        <div className="text-[12.5px] leading-5" style={{ color: 'var(--text-secondary)' }}>
+          <p>{c.warning}</p>
+          <p className="mt-2">{isZh
+            ? '恢复方法：先退出微信，在系统回收站中找到文件并选择“还原”，确认微信数据正常后再考虑清空回收站。重要聊天记录请先使用微信官方备份。'
+            : 'To restore: close WeChat, find the files in your system Trash, and restore them. Check WeChat before emptying the Trash. Back up important conversations using WeChat first.'}</p>
+        </div>
       </div>
 
       {result?.weChatRunning && (

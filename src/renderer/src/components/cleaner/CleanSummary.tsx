@@ -212,6 +212,15 @@ export function CleanSummary({ summary, onRelaunchAsAdmin, platform }: CleanSumm
           />
         </div>
 
+        {(summary.recycledBytes || summary.permanentlyDeletedBytes || summary.otherProcessedBytes) ? (
+          <div className="mb-4 space-y-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
+            {(summary.recycledBytes || 0) > 0 && <p>{t('summaryRecycledSize', { size: formatBytes(summary.recycledBytes || 0) })}</p>}
+            {(summary.permanentlyDeletedBytes || 0) > 0 && <p>{t('summaryPermanentlyDeletedSize', { size: formatBytes(summary.permanentlyDeletedBytes || 0) })}</p>}
+            {(summary.otherProcessedBytes || 0) > 0 && <p>{t('summaryOtherProcessedSize', { size: formatBytes(summary.otherProcessedBytes || 0) })}</p>}
+            <p>{t('summaryLogicalSizeNotice')}</p>
+          </div>
+        ) : null}
+
         {/* Category breakdown */}
         {summary.filesDeleted > 0 && (
           <p className="mb-4 text-xs text-zinc-400">

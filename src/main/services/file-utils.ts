@@ -1,4 +1,4 @@
-import { rm, stat, lstat, realpath, readdir, open, writeFile } from 'fs/promises'
+import { rm, lstat, realpath, readdir, open, writeFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { join, relative, isAbsolute } from 'path'
 import { randomUUID, randomBytes } from 'crypto'
@@ -42,7 +42,10 @@ export function isExcluded(filePath: string, exclusions: string[]): boolean {
  * For directories, recursively overwrite all files within.
  */
 async function secureOverwrite(filePath: string): Promise<void> {
-  const stats = await stat(filePath)
+  const stats = await lstat(filePath)
+
+  // Never follow links found inside a directory being overwritten.
+  if (stats.isSymbolicLink()) throw new Error('安全保护：不覆盖符号链接')
 
   if (stats.isDirectory()) {
     const entries = await readdir(filePath, { withFileTypes: true })
@@ -62,8 +65,9 @@ async function secureOverwrite(filePath: string): Promise<void> {
     let offset = 0
     while (offset < size) {
       const len = Math.min(CHUNK, size - offset)
-      await fh.write(randomBytes(len), 0, len, offset)
-      offset += len
+      const { bytesWritten } = await fh.write(randomBytes(len), 0, len, offset)
+      if (bytesWritten <= 0) throw new Error('覆盖写入未取得进展')
+      offset += bytesWritten
     }
     await fh.datasync()
 
@@ -72,8 +76,9 @@ async function secureOverwrite(filePath: string): Promise<void> {
     offset = 0
     while (offset < size) {
       const len = Math.min(CHUNK, size - offset)
-      await fh.write(zeroBuf, 0, len, offset)
-      offset += len
+      const { bytesWritten } = await fh.write(zeroBuf, 0, len, offset)
+      if (bytesWritten <= 0) throw new Error('覆盖写入未取得进展')
+      offset += bytesWritten
     }
     await fh.datasync()
   } finally {
@@ -88,14 +93,16 @@ export async function safeDelete(filePath: string, mode: 'recycle' | 'permanent'
       return { path: filePath, success: false, reason: '安全保护：不处理符号链接' }
     }
     const settings = getSettings()
-    if (settings.cleaner.secureDelete) {
+    if (mode === 'permanent' && settings.cleaner.secureDelete) {
       try {
         await secureOverwrite(filePath)
-      } catch {
-        // If overwrite fails (e.g. permission), still attempt normal deletion
+      } catch (err: any) {
+        // An overwrite may already have modified part of the target. Never
+        // silently fall back to ordinary deletion or claim secure erasure.
+        return { path: filePath, success: false, reason: `覆盖未完成，已停止删除（内容可能已部分修改）：${err?.message || '未知错误'}` }
       }
     }
-    if (mode === 'recycle' && !settings.cleaner.secureDelete) {
+    if (mode === 'recycle') {
       await shell.trashItem(filePath)
     } else {
       await rm(filePath, { force: true, recursive: true })
@@ -109,7 +116,7 @@ export async function safeDelete(filePath: string, mode: 'recycle' | 'permanent'
       return { path: filePath, success: false, reason: 'permission-denied' }
     }
     if (err.code === 'ENOENT') {
-      return { path: filePath, success: true }
+      return { path: filePath, success: false, reason: '文件不存在，请重新扫描' }
     }
     return { path: filePath, success: false, reason: err.message }
   }
@@ -187,7 +194,9 @@ export async function cleanItems(
   }
 
   const needsElevation = errors.some((e) => e.reason === 'permission-denied')
-  return { totalCleaned, filesDeleted, filesSkipped, errors, needsElevation }
+  return { totalCleaned, filesDeleted, filesSkipped, errors, needsElevation,
+    bytesMovedToRecycleBin: mode === 'recycle' ? totalCleaned : 0,
+    bytesPermanentlyDeleted: mode === 'permanent' ? totalCleaned : 0 }
 }
 
 export async function scanDirectory(

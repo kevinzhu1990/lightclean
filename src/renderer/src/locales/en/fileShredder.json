@@ -1,6 +1,6 @@
 {
   "pageTitle": "File Shredder",
-  "pageDescription": "Securely destroy files and folders beyond recovery by overwriting their contents before deletion",
+  "pageDescription": "Attempt to overwrite files before deletion; recovery cannot be ruled out on every storage device or backup.",
   "addFiles": "Add Files",
   "addFolders": "Add Folders",
   "clearAll": "Clear All",
@@ -10,7 +10,7 @@
   "shredding": "Shredding files\u2026",
   "filesShredded": "Files Shredded",
   "totalFiles": "Total Files",
-  "bytesShredded": "Data Destroyed",
+  "bytesShredded": "Processed file size",
   "duration": "Duration",
   "itemCount": "{{count}} items",
   "totalSize": "Total Size",
@@ -19,13 +19,13 @@
   "remove": "Remove from list",
   "openLocation": "Open file location",
   "confirmTitle": "Shred Files?",
-  "confirmDesc": "{{count}} items ({{size}}) will be securely overwritten with random data then deleted. This cannot be undone.",
-  "shredSuccess": "Shredded {{count}} files, destroyed {{size}} of data",
+  "confirmDesc": "{{count}} items ({{size}}) will be overwritten with random data and zeros when possible, then permanently deleted. SSDs, backups and snapshots may retain copies; recovery cannot be ruled out.",
+  "shredSuccess": "Overwrote and deleted {{count}} files ({{size}} logical size)",
   "shredCancelled": "Cancelled — shredded {{count}} files ({{size}}) before stopping",
   "shredFailed": "{{failed}} files could not be shredded",
   "failed": "Failed",
   "emptyTitle": "No Files Selected",
-  "emptyDescription": "Add files or folders to securely shred them. Data is overwritten with random bytes then zeroed before deletion, making recovery virtually impossible.",
+  "emptyDescription": "Files are overwritten with random data and zeros when possible, then deleted. SSDs, backups and snapshots may retain copies; recovery cannot be ruled out.",
   "completeTitle": "Shredding Complete",
   "shredAnother": "Shred More Files"
 }

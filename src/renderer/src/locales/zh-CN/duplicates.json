@@ -39,7 +39,7 @@
   "confirmPermanentDesc": "{{count}} 个文件（{{size}}）将被永久删除。此操作无法撤销。",
   "deleting": "正在删除文件…",
   "deleteComplete": "删除完成",
-  "deleteSuccess": "已删除 {{count}} 个文件，释放了 {{size}}",
+  "deleteSuccess": "已删除 {{count}} 个文件（文件大小 {{size}}）；实际释放空间以磁盘为准",
   "recycleSuccess": "已将 {{count}} 个文件（{{size}}）移入回收站；确认无误后清空回收站才能释放空间",
   "requestFailed": "操作失败，请重试；若仍失败，请保留报错信息并联系支持",
   "requestFailedTitle": "操作未完成",
@@ -62,5 +62,16 @@
   "addReferenceDirectory": "添加参考目录",
   "referenceDirectoryHint": "可添加照片原库、备份盘或工作目录参与比对；轻净绝不会选择或删除其中的文件。",
   "readOnlyReference": "只读参考",
-  "selectedCount": "已选择 {{count}} 个"
+  "selectedCount": "已选择 {{count}} 个",
+  "searchResults": "按文件名或路径搜索重复组",
+  "sortResults": "排序方式",
+  "sortLargest": "按可处理大小排序",
+  "sortScan": "按扫描顺序排序",
+  "visibleGroupCount": "显示 {{count}} 组",
+  "hiddenSelected": "筛选结果之外还有 {{count}} 个已选文件，删除时也会处理；请先核对或取消选择。",
+  "previewImage": "预览图片",
+  "closePreview": "关闭预览",
+  "previewLoading": "正在生成缩略图…",
+  "previewUnavailable": "无法预览：请重新扫描，或检查图片格式与大小。",
+  "previewPrivacy": "仅本机读取，不上传；仅支持 12 MB、1600 万像素以内的 JPG / PNG。"
 }

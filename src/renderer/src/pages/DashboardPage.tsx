@@ -9,7 +9,6 @@ import {
   Trash2,
   Zap,
   Shield,
-  CheckCircle2,
   Wifi,
   Loader2,
   Cpu,
@@ -21,38 +20,38 @@ import {
   MemoryStick
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
-import { toast } from 'sonner'
 import { PageHeader } from '@/components/layout/PageHeader'
-import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { StatCard } from '@/components/shared/StatCard'
 import { HealthScore } from '@/components/shared/HealthScore'
 import { cn, formatBytes, formatDate, formatNumber } from '@/lib/utils'
 import { useStatsStore } from '@/stores/stats-store'
-import { useSettingsStore } from '@/stores/settings-store'
 import { useHistoryStore } from '@/stores/history-store'
 import { useScanStore } from '@/stores/scan-store'
 import { useUpdaterStore } from '@/stores/updater-store'
 import { useServiceStore } from '@/stores/service-store'
 import { useStartupStore } from '@/stores/startup-store'
 import { useGameModeStore } from '@/stores/game-mode-store'
-import type { DriveInfo, ScanResult, CleanResult, PerfQuickStats } from '@shared/types'
+import type { DriveInfo, ScanResult, ScanItem, CleanResult, PerfQuickStats } from '@shared/types'
 import { CleanerType } from '@shared/enums'
 import { usePlatform } from '@/hooks/usePlatform'
-import { classifyCleaningTarget } from '@shared/cleaning-safety'
+import { summarizeCleanResults, toggleSelectionGroup, deduplicatePaths, dashboardPreviewItems } from '@/lib/dashboard-clean'
 
 type OneClickPhase = 'idle' | 'scanning' | 'cleaning' | 'done'
 
 interface OneClickResult {
   spaceRecovered: number
+  recycled: number
+  permanent: number
+  unknownSize: number
   filesCleaned: number
-  registryFixed: number
-  driversRemoved: number
-  threatsFound: number
-  threatsQuarantined: number
-  privacyScore: number
-  privacyIssues: number
-  startupHighImpact: number
-  updatesAvailable: number
+  skipped: number
+  failures: string[]
+}
+interface PreviewGroup {
+  key: string
+  type: CleanerType
+  subcategory: string
+  items: ScanItem[]
 }
 
 const CLEANER_SCAN_FNS: { type: CleanerType; scan: () => Promise<ScanResult[]>; clean: (ids: string[]) => Promise<CleanResult> }[] = [
@@ -60,9 +59,7 @@ const CLEANER_SCAN_FNS: { type: CleanerType; scan: () => Promise<ScanResult[]>; 
   { type: CleanerType.Browser, scan: () => window.lightclean.browserScan(), clean: (ids) => window.lightclean.browserClean(ids) },
   { type: CleanerType.App, scan: () => window.lightclean.appScan(), clean: (ids) => window.lightclean.appClean(ids) },
   { type: CleanerType.Gaming, scan: () => window.lightclean.gamingScan(), clean: (ids) => window.lightclean.gamingClean(ids) },
-  { type: CleanerType.RecycleBin, scan: () => window.lightclean.recycleBinScan(), clean: () => window.lightclean.recycleBinClean() },
   { type: CleanerType.Environment, scan: () => window.lightclean.environmentScan(), clean: (ids) => window.lightclean.environmentClean(ids) },
-  { type: CleanerType.Database, scan: () => window.lightclean.databaseScan(), clean: (ids) => window.lightclean.databaseClean(ids) },
 ]
 
 // ── Gauge colors ─────────────────────────────────────────────
@@ -93,8 +90,9 @@ export function DashboardPage() {
   const [phase, setPhase] = useState<OneClickPhase>('idle')
   const [phaseLabel, setPhaseLabel] = useState('')
   const [result, setResult] = useState<OneClickResult | null>(null)
-  const [showQuickConfirm, setShowQuickConfirm] = useState(false)
-  const [showFullConfirm, setShowFullConfirm] = useState(false)
+  const [preview, setPreview] = useState<PreviewGroup[] | null>(null)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [scanFailures, setScanFailures] = useState<string[]>([])
   const [stepProgress, setStepProgress] = useState({ current: 0, total: 0 })
 
   // ── Lightweight system metrics (no heavy process polling) ──
@@ -205,220 +203,107 @@ export function DashboardPage() {
     return Math.max(0, Math.min(100, score))
   })()
 
-  // ── One-click clean callbacks (unchanged logic) ────────────
-
-  const protectRecycleBin = useSettingsStore((s) => s.settings.cleaner.protectRecycleBin)
-
-  const runCleaners = useCallback(async (): Promise<{ space: number; files: number }> => {
-    const excluded = scanStore.excludedSubcategories
-    let totalSpace = 0
-    let totalFiles = 0
-
-    for (const { type, scan, clean } of CLEANER_SCAN_FNS) {
-      if (type === CleanerType.RecycleBin && protectRecycleBin) continue
-      try {
+  // Scan first. Only individually selectable, recommended items enter the preview.
+  // The recycle bin is excluded: its API empties the whole bin rather than selected items.
+  const startPreview = useCallback(async () => {
+    if (phase === 'scanning' || phase === 'cleaning') return
+    cleanStartRef.current = Date.now()
+    setPhase('scanning')
+    setResult(null)
+    setPreview(null)
+    const groups: PreviewGroup[] = []
+    const failures: string[] = []
+    const ids = new Set<string>()
+    const seenPaths = new Set<string>()
+    setStepProgress({ current: 0, total: CLEANER_SCAN_FNS.length })
+    try {
+      await window.lightclean.cleanerScanStart()
+      for (const [index, { type, scan }] of CLEANER_SCAN_FNS.entries()) {
         setPhaseLabel(t('phaseLabelScanningType', { type }))
-        const results = await scan()
-        const selectedIds = results
-          .filter((r) => !excluded.has(r.subcategory))
-          .flatMap((r) => r.items
-            .filter((item) => classifyCleaningTarget(item.category, item.subcategory, item.path).level === 'recommended')
-            .map((item) => item.id))
-        if (selectedIds.length > 0) {
-          setPhaseLabel(t('phaseLabelCleaningType', { type }))
-          const res = await clean(selectedIds)
-          totalSpace += res.totalCleaned || 0
-          totalFiles += res.filesDeleted || 0
+        try {
+          const results = await scan()
+          for (const [groupIndex, entry] of results.entries()) {
+            for (const warning of entry.scanWarnings || []) failures.push(`${warning.path}: ${warning.reason}`)
+            if (entry.subcategory === '__elevation_required') failures.push(entry.group || 'Administrator privileges required')
+            if (scanStore.excludedSubcategories.has(entry.subcategory)) continue
+            const items = deduplicatePaths(dashboardPreviewItems(entry), seenPaths, platform === 'win32')
+            if (!items.length) continue
+            groups.push({ key: `${type}:${groupIndex}`, type, subcategory: entry.subcategory, items })
+            for (const item of items) ids.add(`${type}:${item.id}`)
+          }
+        } catch (error) {
+          failures.push(`${type}: ${error instanceof Error ? error.message : String(error)}`)
         }
-      } catch {
-        toast.error(t('toastFailedToCleanType', { type }))
+        setStepProgress({ current: index + 1, total: CLEANER_SCAN_FNS.length })
+      }
+      setPreview(groups)
+      setSelected(ids)
+      setScanFailures(failures)
+      setPhase('idle')
+    } catch (error) {
+      setScanFailures([error instanceof Error ? error.message : String(error)])
+      setPreview([])
+      setPhase('idle')
+    } finally {
+      setPhaseLabel('')
+    }
+  }, [phase, scanStore.excludedSubcategories, t, platform])
+
+  const handlePreviewClean = useCallback(async () => {
+    if (!preview || selected.size === 0 || phase === 'cleaning') return
+    setPhase('cleaning')
+    const responses: CleanResult[] = []
+    const failures = [...scanFailures]
+    const planned = new Set(selected)
+    for (const [index, { type, clean }] of CLEANER_SCAN_FNS.entries()) {
+      const ids = [...new Set(preview.filter((group) => group.type === type)
+        .flatMap((group) => group.items.filter((item) => planned.has(`${type}:${item.id}`)).map((item) => item.id)))]
+      if (!ids.length) continue
+      setStepProgress({ current: index + 1, total: CLEANER_SCAN_FNS.length })
+      setPhaseLabel(t('phaseLabelCleaningType', { type }))
+      try {
+        const response = await clean(ids)
+        responses.push(response)
+        const missing = Math.max(0, ids.length - response.filesDeleted - response.filesSkipped)
+        if (missing > 0) {
+          responses.push({ totalCleaned: 0, filesDeleted: 0, filesSkipped: missing, errors: [], needsElevation: false })
+          failures.push(`${type}: ${missing} items have no reported outcome`)
+        }
+      } catch (error) {
+        responses.push({ totalCleaned: 0, filesDeleted: 0, filesSkipped: ids.length, errors: [], needsElevation: false })
+        failures.push(`${type}: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
-    return { space: totalSpace, files: totalFiles }
-  }, [scanStore.excludedSubcategories, protectRecycleBin, t])
-
-  const runRegistry = useCallback(async (): Promise<number> => {
-    try {
-      setPhaseLabel(t('phaseLabelScanningRegistry'))
-      const entries = await window.lightclean.registryScan()
-      if (!Array.isArray(entries)) return 0
-      const selectedIds = entries.filter((e) => e?.selected).map((e) => e.id)
-      if (selectedIds.length === 0) return 0
-      setPhaseLabel(t('phaseLabelFixingRegistry'))
-      const res = await window.lightclean.registryFix(selectedIds)
-      return res?.fixed ?? 0
-    } catch {
-      toast.error(t('toastRegistryScanFailed'))
-      return 0
-    }
-  }, [t])
-
-  const runMalwareScan = useCallback(async (): Promise<{ found: number; quarantined: number }> => {
-    try {
-      setPhaseLabel(t('phaseLabelScanningMalware'))
-      const result = await window.lightclean.malwareScan()
-      if (result.threats.length === 0) return { found: 0, quarantined: 0 }
-      setPhaseLabel(t('phaseLabelQuarantiningThreats'))
-      const paths = result.threats.map((t) => t.path)
-      const meta = result.threats.map((t) => ({
-        path: t.path,
-        detectionName: t.detectionName,
-        severity: t.severity,
-        source: t.source,
-        details: t.details
-      }))
-      const actionResult = await window.lightclean.malwareQuarantine(paths, meta)
-      return { found: result.threats.length, quarantined: actionResult.succeeded }
-    } catch {
-      toast.error(t('toastMalwareScanFailed'))
-      return { found: 0, quarantined: 0 }
-    }
-  }, [t])
-
-  const runPrivacyCheck = useCallback(async (): Promise<{ score: number; issues: number }> => {
-    try {
-      setPhaseLabel(t('phaseLabelCheckingPrivacy'))
-      const state = await window.lightclean.privacyScan()
-      return { score: state.score, issues: state.total - state.protected }
-    } catch {
-      toast.error(t('toastPrivacyCheckFailed'))
-      return { score: 0, issues: 0 }
-    }
-  }, [t])
-
-  const runStartupCheck = useCallback(async (): Promise<number> => {
-    try {
-      setPhaseLabel(t('phaseLabelCheckingStartup'))
-      const items = await window.lightclean.startupList()
-      return items.filter((i) => i.enabled && i.impact === 'high').length
-    } catch {
-      toast.error(t('toastStartupCheckFailed'))
-      return 0
-    }
-  }, [t])
-
-  const runSoftwareUpdateCheck = useCallback(async (): Promise<number> => {
-    try {
-      setPhaseLabel(t('phaseLabelCheckingSoftwareUpdates'))
-      const result = await window.lightclean.softwareUpdateCheck()
-      return result.apps.length
-    } catch {
-      toast.error(t('toastSoftwareUpdateCheckFailed'))
-      return 0
-    }
-  }, [t])
-
-  const runDrivers = useCallback(async (): Promise<{ removed: number; space: number }> => {
-    try {
-      setPhaseLabel(t('phaseLabelScanningDrivers'))
-      const scanResult = await window.lightclean.driverScan()
-      const stalePackages = scanResult.packages.filter((p) => !p.isCurrent && p.selected)
-      if (stalePackages.length === 0) return { removed: 0, space: 0 }
-      setPhaseLabel(t('phaseLabelRemovingStaleDrivers'))
-      const cleanResult = await window.lightclean.driverClean(stalePackages.map((p) => p.publishedName))
-      return { removed: cleanResult.removed, space: cleanResult.spaceRecovered }
-    } catch {
-      toast.error(t('toastDriverCleanupFailed'))
-      return { removed: 0, space: 0 }
-    }
-  }, [t])
-
-  const handleQuickClean = useCallback(async () => {
-    if (phase !== 'idle' && phase !== 'done') return
-    cleanStartRef.current = Date.now()
-    setPhase('scanning')
-    setResult(null)
-    setStepProgress({ current: 0, total: 2 })
-
-    setPhase('cleaning')
-    setStepProgress({ current: 1, total: 2 })
-    const { space, files } = await runCleaners()
-    setStepProgress({ current: 2, total: 2 })
-    const regFixed = features.registry ? await runRegistry() : 0
-
-    const oneClickResult: OneClickResult = {
-      spaceRecovered: space, filesCleaned: files, registryFixed: regFixed,
-      driversRemoved: 0, threatsFound: 0, threatsQuarantined: 0,
-      privacyScore: 0, privacyIssues: 0, startupHighImpact: 0, updatesAvailable: 0
-    }
-
-    const totalItems = files + regFixed
-    if (totalItems > 0) {
-      await historyStore.addEntry({
-        id: Date.now().toString(), type: 'cleaner', timestamp: new Date().toISOString(),
-        duration: Date.now() - cleanStartRef.current, totalItemsFound: totalItems,
-        totalItemsCleaned: totalItems, totalItemsSkipped: 0, totalSpaceSaved: space,
-        categories: [
-          ...(files > 0 ? [{ name: 'Quick Clean', itemsFound: files, itemsCleaned: files, spaceSaved: space }] : []),
-          ...(regFixed > 0 ? [{ name: 'Registry', itemsFound: regFixed, itemsCleaned: regFixed, spaceSaved: 0 }] : [])
-        ],
-        errorCount: 0
-      })
-      recomputeStats()
-    }
-
-    setResult(oneClickResult)
+    const summary = summarizeCleanResults(responses, failures)
+    const notSelected = new Set(preview.flatMap((group) => group.items.map((item) => `${group.type}:${item.id}`))).size - planned.size
+    const skipped = summary.skipped + notSelected
+    await historyStore.addEntry({
+      id: Date.now().toString(), type: 'cleaner', timestamp: new Date().toISOString(),
+      duration: Date.now() - cleanStartRef.current,
+      totalItemsFound: planned.size + notSelected,
+      totalItemsCleaned: summary.files, totalItemsSkipped: skipped,
+      // Historical fields store processed logical bytes, not verified free space.
+      totalSpaceSaved: summary.space,
+      categories: [{ name: 'Reviewed file cleanup', itemsFound: planned.size + notSelected, itemsCleaned: summary.files, spaceSaved: summary.space }],
+      errorCount: summary.failures.length
+    })
+    recomputeStats()
+    setResult({ spaceRecovered: summary.space, recycled: summary.recycled, permanent: summary.permanent, unknownSize: summary.unknownSize, filesCleaned: summary.files, skipped, failures: summary.failures })
+    setPreview(null)
+    setSelected(new Set())
     setPhase('done')
     setPhaseLabel('')
     refreshDrives()
-  }, [phase, runCleaners, runRegistry, historyStore, recomputeStats, features])
+  }, [preview, selected, phase, scanFailures, historyStore, recomputeStats, refreshDrives, t])
 
-  const handleFullClean = useCallback(async () => {
-    if (phase !== 'idle' && phase !== 'done') return
-    cleanStartRef.current = Date.now()
-    setPhase('scanning')
-    setResult(null)
-    const totalSteps = 5 + (features.registry ? 1 : 0) + (features.drivers ? 1 : 0)
-    let step = 0
-    setStepProgress({ current: step, total: totalSteps })
+  const toggleItem = (key: string) => setSelected((current) => {
+    const next = new Set(current)
+    if (next.has(key)) next.delete(key); else next.add(key)
+    return next
+  })
 
-    setPhase('cleaning')
-    setStepProgress({ current: ++step, total: totalSteps })
-    const { space, files } = await runCleaners()
-    let regFixed = 0
-    if (features.registry) { setStepProgress({ current: ++step, total: totalSteps }); regFixed = await runRegistry() }
-    let drivers = { removed: 0, space: 0 }
-    if (features.drivers) { setStepProgress({ current: ++step, total: totalSteps }); drivers = await runDrivers() }
-
-    setStepProgress({ current: ++step, total: totalSteps })
-    const malware = await runMalwareScan()
-    setStepProgress({ current: ++step, total: totalSteps })
-    const privacy = await runPrivacyCheck()
-    setStepProgress({ current: ++step, total: totalSteps })
-    const startupHighImpact = await runStartupCheck()
-    setStepProgress({ current: ++step, total: totalSteps })
-    const updatesAvailable = await runSoftwareUpdateCheck()
-
-    const oneClickResult: OneClickResult = {
-      spaceRecovered: space + drivers.space, filesCleaned: files, registryFixed: regFixed,
-      driversRemoved: drivers.removed, threatsFound: malware.found,
-      threatsQuarantined: malware.quarantined, privacyScore: privacy.score,
-      privacyIssues: privacy.issues, startupHighImpact, updatesAvailable
-    }
-
-    const totalItems = files + regFixed + drivers.removed + malware.quarantined
-    if (totalItems > 0 || malware.found > 0) {
-      await historyStore.addEntry({
-        id: Date.now().toString(), type: 'cleaner', timestamp: new Date().toISOString(),
-        duration: Date.now() - cleanStartRef.current,
-        totalItemsFound: totalItems + malware.found, totalItemsCleaned: totalItems,
-        totalItemsSkipped: 0, totalSpaceSaved: space + drivers.space,
-        categories: [
-          ...(files > 0 ? [{ name: 'Full Clean', itemsFound: files, itemsCleaned: files, spaceSaved: space }] : []),
-          ...(regFixed > 0 ? [{ name: 'Registry', itemsFound: regFixed, itemsCleaned: regFixed, spaceSaved: 0 }] : []),
-          ...(drivers.removed > 0 ? [{ name: 'Stale Drivers', itemsFound: drivers.removed, itemsCleaned: drivers.removed, spaceSaved: drivers.space }] : []),
-          ...(malware.quarantined > 0 ? [{ name: 'Malware', itemsFound: malware.found, itemsCleaned: malware.quarantined, spaceSaved: 0 }] : [])
-        ],
-        errorCount: 0
-      })
-      recomputeStats()
-    }
-
-    setResult(oneClickResult)
-    setPhase('done')
-    setPhaseLabel('')
-    refreshDrives()
-  }, [phase, runCleaners, runRegistry, runDrivers, runMalwareScan, runPrivacyCheck, runStartupCheck, runSoftwareUpdateCheck, historyStore, recomputeStats, features])
+  const toggleGroup = (group: PreviewGroup) => setSelected((current) =>
+    toggleSelectionGroup(current, group.items.map((item) => `${group.type}:${item.id}`)))
 
   const isRunning = phase === 'scanning' || phase === 'cleaning'
 
@@ -445,6 +330,12 @@ export function DashboardPage() {
       <PageHeader title={t('pageTitle')} description={t('pageDescription')} />
 
       <div className="flex-1 space-y-5 px-0 pb-8">
+        <nav aria-label={t('commonTools')} className="glass-card flex flex-wrap items-center gap-2 rounded-2xl p-3">
+          <span className="mr-2 text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>{t('commonTools')}</span>
+          <button disabled={isRunning} onClick={() => navigate('/disk-cleanup')} className="rounded-lg px-3 py-2 text-xs disabled:opacity-40" style={{ background: 'var(--bg-hover)', color: 'var(--text-primary)' }}>{t('commonCleaner')}</button>
+          <button disabled={isRunning} onClick={() => navigate('/duplicates')} className="rounded-lg px-3 py-2 text-xs disabled:opacity-40" style={{ background: 'var(--bg-hover)', color: 'var(--text-primary)' }}>{t('commonDuplicates')}</button>
+          <button disabled={isRunning} onClick={() => navigate('/wechat-cleaner')} className="rounded-lg px-3 py-2 text-xs disabled:opacity-40" style={{ background: 'var(--bg-hover)', color: 'var(--text-primary)' }}>{t('commonWeChat')}</button>
+        </nav>
         {/* ── System Gauges Row ────────────────────────── */}
         <div className="grid grid-cols-4 gap-3">
           <MiniGauge icon={Cpu} label={t('gaugeCpu')} percent={Math.round(cpuPct)} detail={`${Math.round(cpuPct)}%`} />
@@ -460,6 +351,7 @@ export function DashboardPage() {
             className="glass-card flex flex-col items-center justify-center rounded-2xl px-6 py-6"
           >
             <HealthScore score={healthScore} size="md" />
+            <p className="mt-2 max-w-xs text-center text-[11px]" style={{ color: 'var(--text-muted)' }}>{t('healthScoreExplanation')}</p>
             <div className="mt-4 flex items-center gap-2">
               {toolCoverage.map((tool) => {
                 const Icon = tool.icon
@@ -576,7 +468,7 @@ export function DashboardPage() {
         <div className="grid grid-cols-2 gap-4">
           {/* Quick Clean */}
           <button
-            onClick={() => setShowQuickConfirm(true)}
+            onClick={() => void startPreview()}
             disabled={isRunning}
             className={cn(
               'glass-card glass-card-hover glow-amber group relative flex items-center gap-4 rounded-2xl p-5 text-left transition-all disabled:opacity-60',
@@ -594,14 +486,14 @@ export function DashboardPage() {
             <div className="flex-1 min-w-0">
               <p className="text-[14px] font-semibold text-zinc-200">{t('quickCleanTitle')}</p>
               <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                {features.registry ? t('quickCleanDescriptionWithRegistry') : t('quickCleanDescriptionWithoutRegistry')}
+                {t('reviewCleanDescription')}
               </p>
             </div>
           </button>
 
           {/* Full Clean */}
           <button
-            onClick={() => setShowFullConfirm(true)}
+            onClick={() => navigate('/cleaner')}
             disabled={isRunning}
             className={cn(
               'glass-card glass-card-hover glow-blue group relative flex items-center gap-4 rounded-2xl p-5 text-left transition-all disabled:opacity-60',
@@ -617,9 +509,9 @@ export function DashboardPage() {
               <Shield className="h-5 w-5 text-white" strokeWidth={2.2} />
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-[14px] font-semibold text-zinc-200">{t('fullCleanTitle')}</p>
+              <p className="text-[14px] font-semibold text-zinc-200">{t('advancedToolsTitle')}</p>
               <p className="text-[12px]" style={{ color: 'var(--text-muted)' }}>
-                {features.registry ? t('fullCleanDescriptionWithRegistry') : t('fullCleanDescriptionWithoutRegistry')}
+                {t('advancedToolsDescription')}
               </p>
             </div>
           </button>
@@ -651,53 +543,37 @@ export function DashboardPage() {
           </div>
         )}
 
-        {phase === 'done' && result && (
-          <div
-            className="glass-card rounded-2xl p-4"
-            style={{ background: 'rgba(34,197,94,0.04)', borderColor: 'rgba(34,197,94,0.12)' }}
-          >
-            <div className="flex items-center gap-3">
-              <CheckCircle2 className="h-5 w-5 text-green-500 shrink-0" strokeWidth={1.8} />
-              <div>
-                <p className="text-[13px] font-medium text-zinc-200">{t('resultCleanupComplete')}</p>
-                <div className="flex flex-wrap gap-x-4 gap-y-0.5 mt-1">
-                  {result.spaceRecovered > 0 && <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>{t('resultSpaceRecovered', { size: formatBytes(result.spaceRecovered) })}</p>}
-                  {result.filesCleaned > 0 && <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>{t('resultFilesCleaned', { count: formatNumber(result.filesCleaned) })}</p>}
-                  {result.registryFixed > 0 && <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>{t('resultRegistryFixed', { count: result.registryFixed })}</p>}
-                  {result.driversRemoved > 0 && <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>{t('resultDriversRemoved', { count: result.driversRemoved })}</p>}
-                  {result.threatsFound > 0 && (
-                    result.threatsQuarantined > 0 ? (
-                      <button onClick={() => navigate('/malware', { state: { tab: 'quarantine' } })} className="text-[12px] hover:underline" style={{ color: '#22c55e' }}>
-                        {t(result.threatsQuarantined !== 1 ? 'resultThreatsQuarantinedPlural' : 'resultThreatsQuarantined', { count: result.threatsQuarantined })} &rarr;
-                      </button>
-                    ) : (
-                      <p className="text-[12px]" style={{ color: '#ef4444' }}>
-                        {t(result.threatsQuarantined !== 1 ? 'resultThreatsQuarantinedPlural' : 'resultThreatsQuarantined', { count: result.threatsQuarantined })}
-                      </p>
-                    )
-                  )}
-                  {result.threatsFound === 0 && result.privacyScore > 0 && <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>{t('resultNoThreatsFound')}</p>}
-                  {result.privacyIssues > 0 && (
-                    <button onClick={() => navigate('/hardening')} className="text-[12px] hover:underline" style={{ color: '#3b82f6' }}>
-                      {t(result.privacyIssues !== 1 ? 'resultPrivacyImprovementsPlural' : 'resultPrivacyImprovements', { count: result.privacyIssues })} &rarr;
-                    </button>
-                  )}
-                  {result.startupHighImpact > 0 && (
-                    <button onClick={() => navigate('/startup')} className="text-[12px] hover:underline" style={{ color: '#3b82f6' }}>
-                      {t(result.startupHighImpact !== 1 ? 'resultStartupHighImpactPlural' : 'resultStartupHighImpact', { count: result.startupHighImpact })} &rarr;
-                    </button>
-                  )}
-                  {result.updatesAvailable > 0 && (
-                    <button onClick={() => navigate('/updates')} className="text-[12px] hover:underline" style={{ color: '#3b82f6' }}>
-                      {t(result.updatesAvailable !== 1 ? 'resultSoftwareUpdatesPlural' : 'resultSoftwareUpdates', { count: result.updatesAvailable })} &rarr;
-                    </button>
-                  )}
-                  {result.spaceRecovered === 0 && result.filesCleaned === 0 && result.registryFixed === 0 && result.driversRemoved === 0 && result.threatsFound === 0 && result.privacyIssues === 0 && result.startupHighImpact === 0 && result.updatesAvailable === 0 && (
-                    <p className="text-[12px]" style={{ color: 'var(--text-secondary)' }}>{t('resultSystemAlreadyClean')}</p>
-                  )}
-                </div>
-              </div>
+        {preview && (
+          <section className="glass-card rounded-2xl p-5" aria-label={t('previewTitle')}>
+            <h3 className="text-sm font-semibold text-zinc-200">{t('previewTitle')}</h3>
+            <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>{t('previewDescription')}</p>
+            <p className="mt-2 text-xs text-amber-400">{t('previewSelected', { count: selected.size })}</p>
+            {scanFailures.length > 0 && <div className="mt-2 text-xs text-amber-400">{t('scanIncomplete')}<ul>{scanFailures.slice(0, 20).map((error, i) => <li key={i}>{error}</li>)}</ul></div>}
+            <div className="mt-3 max-h-96 space-y-2 overflow-y-auto">
+              {preview.map((group) => (
+                <PreviewGroupView key={group.key} group={group} selected={selected} toggleItem={toggleItem} toggleGroup={toggleGroup} disabled={isRunning} />
+              ))}
+              {preview.length === 0 && <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{t('previewEmpty')}</p>}
             </div>
+            <div className="mt-4 flex flex-wrap gap-3">
+              <button className="rounded-xl bg-amber-500 px-4 py-2 text-sm font-semibold text-black disabled:opacity-50" disabled={selected.size === 0 || isRunning} onClick={() => void handlePreviewClean()}>{t('previewClean')}</button>
+              <button className="rounded-xl px-4 py-2 text-sm text-zinc-300" disabled={isRunning} onClick={() => setPreview(null)}>{t('previewCancel')}</button>
+              {features.registry && <button className="rounded-xl px-4 py-2 text-sm text-zinc-300" disabled={isRunning} onClick={() => navigate('/registry')}>{t('toolLabelRegistry')}</button>}
+              {features.drivers && <button className="rounded-xl px-4 py-2 text-sm text-zinc-300" disabled={isRunning} onClick={() => navigate('/drivers')}>{t('toolLabelDrivers')}</button>}
+              <button className="rounded-xl px-4 py-2 text-sm text-zinc-300" disabled={isRunning} onClick={() => navigate('/malware')}>{t('previewThreats')}</button>
+            </div>
+          </section>
+        )}
+
+        {phase === 'done' && result && (
+          <div className="glass-card rounded-2xl p-4">
+            <p className="text-sm font-medium text-zinc-200">{result.failures.length ? t('resultCompletedWithErrors') : t('resultCleanupComplete')}</p>
+            <p className="mt-1 text-xs text-zinc-300">{t('resultFilesCleaned', { count: formatNumber(result.filesCleaned) })} · {t('resultSkipped', { count: result.skipped })} · {t('resultErrors', { count: result.failures.length })}</p>
+            <p className="mt-1 text-xs text-zinc-400">{t('resultProcessedSize', { size: formatBytes(result.spaceRecovered) })}</p>
+            {result.recycled > 0 && <p className="mt-1 text-xs text-zinc-400">{t('resultRecycledSize', { size: formatBytes(result.recycled) })}</p>}
+            {result.permanent > 0 && <p className="mt-1 text-xs text-zinc-400">{t('resultPermanentSize', { size: formatBytes(result.permanent) })}</p>}
+            {result.unknownSize > 0 && <p className="mt-1 text-xs text-zinc-400">{t('resultOtherSize', { size: formatBytes(result.unknownSize) })}</p>}
+            {result.failures.length > 0 && <ul className="mt-2 max-h-40 overflow-auto text-xs text-amber-400">{result.failures.map((failure, i) => <li key={i}>{failure}</li>)}</ul>}
           </div>
         )}
 
@@ -721,25 +597,39 @@ export function DashboardPage() {
         </div>
       </div>
 
-      <ConfirmDialog
-        open={showQuickConfirm}
-        onConfirm={() => { setShowQuickConfirm(false); handleQuickClean() }}
-        onCancel={() => setShowQuickConfirm(false)}
-        title={t('quickCleanConfirmTitle')}
-        description={features.registry ? t('quickCleanConfirmDescriptionWithRegistry') : t('quickCleanConfirmDescriptionWithoutRegistry')}
-        confirmLabel={t('quickCleanConfirmLabel')}
-        variant="warning"
-      />
+    </div>
+  )
+}
 
-      <ConfirmDialog
-        open={showFullConfirm}
-        onConfirm={() => { setShowFullConfirm(false); handleFullClean() }}
-        onCancel={() => setShowFullConfirm(false)}
-        title={t('fullCleanConfirmTitle')}
-        description={features.registry ? t('fullCleanConfirmDescriptionWithRegistry') : t('fullCleanConfirmDescriptionWithoutRegistry')}
-        confirmLabel={t('fullCleanConfirmLabel')}
-        variant="warning"
-      />
+function PreviewGroupView({ group, selected, toggleItem, toggleGroup, disabled }: {
+  group: PreviewGroup
+  selected: Set<string>
+  toggleItem: (key: string) => void
+  toggleGroup: (group: PreviewGroup) => void
+  disabled: boolean
+}) {
+  const { t } = useTranslation('dashboard')
+  const [shown, setShown] = useState(100)
+  const [expanded, setExpanded] = useState(false)
+  return (
+    <div className="rounded-xl border border-zinc-700 p-3">
+      <div className="flex items-center gap-2">
+        <input type="checkbox" disabled={disabled} aria-label={t('previewSelectGroup', { name: group.subcategory })}
+          checked={group.items.every((item) => selected.has(`${group.type}:${item.id}`))} onChange={() => toggleGroup(group)} />
+        <button className="flex-1 text-left text-xs text-zinc-200" onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
+          {group.subcategory} · {t('previewGroupCount', {selected: group.items.filter((item) => selected.has(`${group.type}:${item.id}`)).length, total: group.items.length})} · {formatBytes(group.items.reduce((sum, item) => sum + item.size, 0))}
+        </button>
+      </div>
+      {expanded && <div className="mt-2 space-y-1">
+        {group.items.slice(0, shown).map((item) => {
+          const key = `${group.type}:${item.id}`
+          return <label key={key} className="flex items-start gap-2 text-xs text-zinc-300">
+            <input type="checkbox" disabled={disabled} checked={selected.has(key)} onChange={() => toggleItem(key)} />
+            <span className="min-w-0 break-all">{item.path} · {formatBytes(item.size)}{item.cleanupReason && <span className="block text-zinc-500">{item.cleanupReason}</span>}</span>
+          </label>
+        })}
+        {shown < group.items.length && <button className="text-xs text-amber-400" onClick={() => setShown(shown + 100)}>{t('previewMore')}</button>}
+      </div>}
     </div>
   )
 }

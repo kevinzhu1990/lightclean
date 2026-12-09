@@ -563,6 +563,8 @@ const api = {
     paidInvoke(IPC.DUPLICATES_DELETE, paths, mode),
   duplicatesOpenLocation: (filePath: string): Promise<void> =>
     ipcRenderer.invoke(IPC.DUPLICATES_OPEN_LOCATION, filePath),
+  duplicatesImagePreview: (filePath: string): Promise<string | null> =>
+    ipcRenderer.invoke(IPC.DUPLICATES_IMAGE_PREVIEW, filePath),
   onDuplicatesProgress: (callback: (data: DuplicateScanProgress) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, data: DuplicateScanProgress) => callback(data)
     ipcRenderer.on(IPC.DUPLICATES_PROGRESS, handler)

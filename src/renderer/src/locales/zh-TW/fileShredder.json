@@ -1,6 +1,6 @@
 {
   "pageTitle": "檔案抹除工具",
-  "pageDescription": "在刪除前先覆寫檔案與資料夾內容，以安全銷毀並防止復原",
+  "pageDescription": "刪除前嘗試覆寫檔案內容；無法保證所有儲存裝置及備份中的資料都不可復原。",
   "addFiles": "新增檔案",
   "addFolders": "新增資料夾",
   "clearAll": "全部清除",
@@ -19,13 +19,13 @@
   "remove": "從清單移除",
   "openLocation": "開啟檔案位置",
   "confirmTitle": "要抹除檔案嗎？",
-  "confirmDesc": "將以隨機資料安全覆寫 {{count}} 個項目（{{size}}），然後刪除。此操作無法復原。",
+  "confirmDesc": "將嘗試以隨機資料及零覆寫 {{count}} 個項目（{{size}}），然後永久刪除。固態硬碟、備份及快照可能保留副本，無法保證不可復原。",
   "shredSuccess": "已抹除 {{count}} 個檔案，銷毀 {{size}} 的資料",
   "shredCancelled": "已取消 — 停止前已抹除 {{count}} 個檔案（{{size}}）",
   "shredFailed": "有 {{failed}} 個檔案無法抹除",
   "failed": "失敗",
   "emptyTitle": "未選取檔案",
-  "emptyDescription": "新增檔案或資料夾以安全抹除。資料會先以隨機位元組覆寫，再以零值覆寫後刪除，使復原幾乎不可能。",
+  "emptyDescription": "新增檔案或資料夾後將嘗試先以隨機資料及零覆寫，再刪除。固態硬碟、備份及快照可能保留副本，無法保證不可復原。",
   "completeTitle": "抹除完成",
   "shredAnother": "抹除更多檔案"
 }

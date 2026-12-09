@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Link } from 'react-router-dom'
@@ -19,6 +19,7 @@ import { cn, formatBytes } from '@/lib/utils'
 import { useDuplicateStore } from '@/stores/duplicate-store'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import type { DuplicateDeleteResult } from '@shared/types'
+import { filterAndSortDuplicateGroups } from './duplicate-groups'
 
 const SIZE_PRESETS = [
   { label: '100 KB', value: 102_400 },
@@ -89,6 +90,10 @@ export function DuplicateFinderPage() {
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set())
   const [excludeInput, setExcludeInput] = useState('')
   const [requestError, setRequestError] = useState<string | null>(null)
+  const [resultQuery, setResultQuery] = useState('')
+  const [resultSort, setResultSort] = useState<'largest' | 'scan'>('largest')
+  const [imagePreview, setImagePreview] = useState<{ path: string; data: string | null; loading: boolean } | null>(null)
+  const previewRequest = useRef(0)
 
   // Subscribe to progress events
   useEffect(() => {
@@ -100,6 +105,11 @@ export function DuplicateFinderPage() {
 
   const selectedCount = store.selectedPaths.size
   const outcome = store.deleteResult ? deleteOutcome(store.deleteResult) : null
+  const visibleGroups = useMemo(() => filterAndSortDuplicateGroups(store.result?.groups ?? [], resultQuery, resultSort), [store.result, resultQuery, resultSort])
+  const hiddenSelected = useMemo(() => {
+    const visiblePaths = new Set(visibleGroups.flatMap((group) => group.files.map((file) => file.path)))
+    return [...store.selectedPaths].filter((path) => !visiblePaths.has(path)).length
+  }, [visibleGroups, store.selectedPaths])
   const selectedSize = useMemo(() => {
     if (!store.result) return 0
     let size = 0
@@ -110,6 +120,22 @@ export function DuplicateFinderPage() {
     }
     return size
   }, [store.result, store.selectedPaths])
+
+  // Previews are requested explicitly and only held in memory until closed.
+  const showImagePreview = async (path: string) => {
+    const request = ++previewRequest.current
+    setImagePreview({ path, data: null, loading: true })
+    try {
+      const data = await window.lightclean?.duplicatesImagePreview?.(path) ?? null
+      if (request === previewRequest.current) setImagePreview({ path, data, loading: false })
+    } catch {
+      if (request === previewRequest.current) setImagePreview({ path, data: null, loading: false })
+    }
+  }
+  const closeImagePreview = () => {
+    previewRequest.current++
+    setImagePreview(null)
+  }
 
   // ── Handlers ──
 
@@ -128,6 +154,7 @@ export function DuplicateFinderPage() {
   const handleScan = async () => {
     if (!store.directory) return
     setRequestError(null)
+    closeImagePreview()
     store.reset()
     store.setStatus('scanning')
     try {
@@ -144,9 +171,9 @@ export function DuplicateFinderPage() {
       if (result) {
         store.setResult(result)
         store.setStatus('complete')
-        if (result.groups.length > 0) {
-          store.selectAllDuplicates()
-        }
+        // New scans start with no files selected; identical bytes do not imply
+        // that the user no longer needs a copy in a particular location.
+        store.deselectAll()
       }
     } catch (error) {
       const message = requestErrorMessage(error, t('requestFailed'))
@@ -619,7 +646,7 @@ export function DuplicateFinderPage() {
                   {t('scanAgain')}
                 </button>
 
-                {selectedCount > 0 && (
+                {selectedCount > 0 && !store.result.cancelled && (
                   <button
                     onClick={() => setShowConfirm(true)}
                     className="flex items-center gap-2 rounded-xl px-5 py-2 text-[13px] font-semibold transition-colors"
@@ -635,8 +662,20 @@ export function DuplicateFinderPage() {
               </div>
 
               {/* Duplicate groups */}
+              <div className="mb-3 flex flex-wrap items-center gap-3">
+                <input aria-label={t('searchResults')} placeholder={t('searchResults')} value={resultQuery}
+                  onChange={(event) => setResultQuery(event.target.value)}
+                  className="min-w-0 flex-1 rounded-lg px-3 py-2 text-[12px]"
+                  style={{ background: 'var(--bg-hover)', color: 'var(--text-primary)', border: '1px solid var(--border-medium)' }} />
+                <select aria-label={t('sortResults')} value={resultSort} onChange={(event) => setResultSort(event.target.value as 'largest' | 'scan')}
+                  className="rounded-lg px-3 py-2 text-[12px]" style={{ background: 'var(--bg-hover)', color: 'var(--text-primary)' }}>
+                  <option value="largest">{t('sortLargest')}</option><option value="scan">{t('sortScan')}</option>
+                </select>
+                <span className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>{t('visibleGroupCount', { count: visibleGroups.length })}</span>
+              </div>
+              {hiddenSelected > 0 && <p role="status" className="mb-3 text-[12px] text-amber-500">{t('hiddenSelected', { count: hiddenSelected })}</p>}
               <div className="space-y-2">
-                {store.result.groups.map((group) => {
+                {visibleGroups.map((group) => {
                   const isExpanded = expandedGroups.has(group.fullHash)
                   const sorted = [...group.files].sort((a, b) => Number(b.isReference) - Number(a.isReference) || a.path.length - b.path.length)
                   const groupSelected = group.files.filter((f) => store.selectedPaths.has(f.path)).length
@@ -710,6 +749,20 @@ export function DuplicateFinderPage() {
                                     {file.isReference ? t('readOnlyReference') : t('original')}
                                   </span>
                                 )}
+                                {/\.(png|jpe?g)$/i.test(file.path) && (
+                                  <button type="button" className="shrink-0 rounded px-2 py-1 text-[11px] text-blue-400 hover:bg-white/5"
+                                    onClick={() => imagePreview?.path === file.path ? closeImagePreview() : void showImagePreview(file.path)}>
+                                    {imagePreview?.path === file.path ? t('closePreview') : t('previewImage')}
+                                  </button>
+                                )}
+                                {imagePreview?.path === file.path && (
+                                  <div className="shrink-0 text-center text-[11px]" role="status" style={{ color: 'var(--text-secondary)' }}>
+                                    {imagePreview.loading ? t('previewLoading') : imagePreview.data
+                                      ? <img src={imagePreview.data} alt={t('previewImage')} className="max-h-36 max-w-40 rounded object-contain" />
+                                      : <span>{t('previewUnavailable')}</span>}
+                                    <div className="max-w-40">{t('previewPrivacy')}</div>
+                                  </div>
+                                )}
                                 <span className="shrink-0 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
                                   {new Date(file.lastModified).toLocaleDateString()}
                                 </span>
@@ -766,6 +819,7 @@ export function DuplicateFinderPage() {
             ? t('confirmPermanentDesc', { count: selectedCount, size: formatBytes(selectedSize) })
             : t('confirmRecycleDesc', { count: selectedCount, size: formatBytes(selectedSize) })
         }
+        details={Array.from(store.selectedPaths).slice(0, 8).join('\n') + (selectedCount > 8 ? `\n… +${selectedCount - 8}` : '')}
         variant={store.deleteMode === 'permanent' ? 'danger' : 'warning'}
         confirmLabel={store.deleteMode === 'permanent' ? t('permanentDelete') : t('recycleBin')}
       />

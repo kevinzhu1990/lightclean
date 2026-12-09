@@ -6,6 +6,9 @@ import { mergeScanResults } from '@shared/scan-results'
 
 export interface CleanSummaryData {
   totalCleaned: number
+  recycledBytes?: number
+  permanentlyDeletedBytes?: number
+  otherProcessedBytes?: number
   filesDeleted: number
   filesSkipped: number
   errors: CleanError[]

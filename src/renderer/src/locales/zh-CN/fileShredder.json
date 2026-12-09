@@ -1,6 +1,6 @@
 {
   "pageTitle": "文件粉碎",
-  "pageDescription": "在删除前通过覆盖文件和文件夹内容，安全销毁并使其无法恢复",
+  "pageDescription": "删除前尝试覆盖文件内容；无法保证所有存储设备和备份中的数据均不可恢复。",
   "addFiles": "添加文件",
   "addFolders": "添加文件夹",
   "clearAll": "全部清除",
@@ -10,7 +10,7 @@
   "shredding": "正在粉碎文件…",
   "filesShredded": "已粉碎文件",
   "totalFiles": "文件总数",
-  "bytesShredded": "已销毁数据",
+  "bytesShredded": "已处理文件大小",
   "duration": "耗时",
   "itemCount": "{{count}} 个项目",
   "totalSize": "总大小",
@@ -19,13 +19,13 @@
   "remove": "从列表中移除",
   "openLocation": "打开文件位置",
   "confirmTitle": "要粉碎文件吗？",
-  "confirmDesc": "{{count}} 个项目（{{size}}）将先使用随机数据安全覆盖，然后删除。此操作无法撤销。",
-  "shredSuccess": "已粉碎 {{count}} 个文件，销毁了 {{size}} 的数据",
+  "confirmDesc": "{{count}} 个项目（{{size}}）将先尝试用随机数据和零覆盖，然后永久删除，无法通过回收站撤销。固态硬盘、备份及快照可能保留副本，无法保证不可恢复。",
+  "shredSuccess": "已覆盖并删除 {{count}} 个文件，处理文件大小 {{size}}",
   "shredCancelled": "已取消 — 在停止前已粉碎 {{count}} 个文件（{{size}}）",
   "shredFailed": "有 {{failed}} 个文件无法粉碎",
   "failed": "失败",
   "emptyTitle": "未选择文件",
-  "emptyDescription": "添加文件或文件夹以安全粉碎。数据会先用随机字节覆盖，再以零值覆盖后删除，从而使恢复几乎不可能。",
+  "emptyDescription": "添加文件或文件夹后将尝试先用随机数据和零覆盖，再删除。固态硬盘、备份及快照可能保留副本，无法保证不可恢复。",
   "completeTitle": "粉碎完成",
   "shredAnother": "继续粉碎文件"
 }

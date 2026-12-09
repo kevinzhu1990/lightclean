@@ -26,6 +26,7 @@ import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { EmptyState } from '@/components/shared/EmptyState'
 import { CleanSummary } from '@/components/cleaner/CleanSummary'
 import { cn, formatBytes, formatNumber } from '@/lib/utils'
+import { classifyCleanedSize } from '@/lib/clean-size-summary'
 import { useScanStore } from '@/stores/scan-store'
 import { useStatsStore } from '@/stores/stats-store'
 import { useHistoryStore } from '@/stores/history-store'
@@ -209,6 +210,7 @@ export function CleanerPage({ diskCleanup = false }: CleanerPageProps) {
         [CleanerType.Database]: (ids) => window.lightclean.databaseClean(ids)
       }
       let totalCleaned = 0, totalFiles = 0, totalSkipped = 0, anyNeedsElevation = false
+      let recycledBytes = 0, permanentlyDeletedBytes = 0, otherProcessedBytes = 0
       const allErrors: { path: string; reason: string }[] = []
       const categoryBreakdown: Array<{ name: string; type: string; found: number; cleaned: number; space: number }> = []
 
@@ -238,6 +240,10 @@ export function CleanerPage({ diskCleanup = false }: CleanerPageProps) {
             const result = await cleanFn(catItemIds)
             if (result) {
               totalCleaned += result.totalCleaned || 0
+              const sizes = classifyCleanedSize(result, cat.type === CleanerType.RecycleBin)
+              recycledBytes += sizes.recycled
+              permanentlyDeletedBytes += sizes.permanent
+              otherProcessedBytes += sizes.other
               totalFiles += result.filesDeleted || 0
               totalSkipped += result.filesSkipped || 0
               if (result.needsElevation) anyNeedsElevation = true
@@ -250,7 +256,11 @@ export function CleanerPage({ diskCleanup = false }: CleanerPageProps) {
                 space: result.totalCleaned || 0
               })
             }
-          } catch { /* continue */ }
+          } catch (error) {
+            totalSkipped += catItemIds.length
+            allErrors.push({ path: t(cat.labelKey), reason: error instanceof Error ? error.message : '清理失败' })
+            categoryBreakdown.push({ name: t(cat.labelKey), type: cat.type, found: catItemsAll.length, cleaned: 0, space: 0 })
+          }
           activeIndex++
         } else if (catItemsAll.length > 0) {
           categoryBreakdown.push({ name: t(cat.labelKey), type: cat.type, found: catItemsAll.length, cleaned: 0, space: 0 })
@@ -277,6 +287,9 @@ export function CleanerPage({ diskCleanup = false }: CleanerPageProps) {
 
       store.setCleanSummary({
         totalCleaned,
+        recycledBytes,
+        permanentlyDeletedBytes,
+        otherProcessedBytes,
         filesDeleted: totalFiles,
         filesSkipped: totalSkipped,
         errors: allErrors,
@@ -325,7 +338,7 @@ export function CleanerPage({ diskCleanup = false }: CleanerPageProps) {
       <PageHeader
         title={diskCleanup ? '磁盘清理' : t('pageTitle')}
         description={diskCleanup
-          ? '扫描系统临时文件、缓存、日志、缩略图和回收站内容，勾选确认后安全释放磁盘空间。'
+          ? '扫描系统临时文件、缓存、日志、缩略图和回收站内容。普通文件移入回收站后仍占空间；实际释放量以磁盘为准。'
           : t('pageDescription')}
         action={
           <div className="flex items-center gap-2.5">

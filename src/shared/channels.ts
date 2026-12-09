@@ -75,6 +75,7 @@ export const IPC = {
   DUPLICATES_PROGRESS: 'duplicates:progress',
   DUPLICATES_SELECT_DIR: 'duplicates:select-dir',
   DUPLICATES_OPEN_LOCATION: 'duplicates:open-location',
+  DUPLICATES_IMAGE_PREVIEW: 'duplicates:image-preview',
 
   // Disk analyzer
   DISK_ANALYZE: 'disk:analyze',

@@ -38,8 +38,9 @@ it('scans a volume root while skipping protected operating system directories', 
 
 it.each(['recycle', 'permanent'])('deletes a scanned user copy using explicit %s mode', async (mode) => {
   const directory = join(parse(process.cwd()).root, 'Users', 'test', 'Pictures')
-  vi.mocked(readdir).mockResolvedValue([])
-  await handlers.get(IPC.DUPLICATES_SCAN)!(null, { directory })
+  const entry = (name: string) => ({ name, isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true })
+  vi.mocked(readdir).mockResolvedValue([entry('original.jpg'), entry('copy.jpg')] as any)
+  await handlers.get(IPC.DUPLICATES_SCAN)!(null, { directory, minFileSize: 1 })
   vi.mocked(realpath).mockImplementation(async (p) => String(p))
   vi.mocked(lstat).mockResolvedValue({ isSymbolicLink: () => false } as any)
   const file = join(directory, 'copy.jpg')
